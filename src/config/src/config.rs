@@ -1759,6 +1759,43 @@ pub struct Auth {
     /// Used for existing sessions when migrating to add expires_at column
     #[env_config(name = "ZO_SESSION_DEFAULT_EXPIRY_HOURS", default = 24)]
     pub session_default_expiry_hours: i64,
+    // --- Google sign-in for the OSS build (Cashify fork) ---
+    // When the client id is set, only the root user may sign in with a password; everyone else
+    // signs in with Google, and only if an admin has already added them to the org.
+    #[env_config(name = "ZO_GOOGLE_SSO_CLIENT_ID", default = "")]
+    pub google_sso_client_id: String,
+    #[env_config(name = "ZO_GOOGLE_SSO_CLIENT_SECRET", default = "")]
+    #[serde(skip_serializing)]
+    pub google_sso_client_secret: String,
+    #[env_config(
+        name = "ZO_GOOGLE_SSO_REDIRECT_URL",
+        default = "",
+        help = "Full callback URL registered in the Google OAuth client, e.g. https://o2.example.com/api/auth/google/callback"
+    )]
+    pub google_sso_redirect_url: String,
+    #[env_config(
+        name = "ZO_GOOGLE_SSO_ALLOWED_DOMAINS",
+        default = "",
+        help = "Comma-separated email domains allowed to sign in with Google, e.g. cashify.in. Empty allows any verified Google account that an admin has added."
+    )]
+    pub google_sso_allowed_domains: String,
+    #[env_config(
+        name = "ZO_GOOGLE_SSO_ORG",
+        default = "default",
+        help = "Organization a Google user must already be a member of"
+    )]
+    pub google_sso_org: String,
+    #[env_config(name = "ZO_GOOGLE_SSO_SESSION_HOURS", default = 12)]
+    pub google_sso_session_hours: i64,
+}
+
+impl Auth {
+    /// Google sign-in is on when a client id, secret and redirect URL are all set.
+    pub fn google_sso_enabled(&self) -> bool {
+        !self.google_sso_client_id.is_empty()
+            && !self.google_sso_client_secret.is_empty()
+            && !self.google_sso_redirect_url.is_empty()
+    }
 }
 
 #[derive(Serialize, EnvConfig, Default)]

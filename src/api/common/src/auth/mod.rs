@@ -15,5 +15,8 @@
 
 pub mod delegation;
 pub mod jwt;
+#[cfg(not(feature = "enterprise"))]
+pub mod oss_rbac;
+pub mod sso_session;
 pub mod token;
 pub mod validator;

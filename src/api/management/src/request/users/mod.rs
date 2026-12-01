@@ -64,6 +64,7 @@ use crate::{
     request::{BulkDeleteRequest, BulkDeleteResponse},
 };
 
+pub mod google_sso;
 pub mod service_accounts;
 
 /// One organization member, as the list endpoint reports them, plus their lockout state.
@@ -754,6 +755,13 @@ pub async fn authentication(
     #[cfg(feature = "enterprise")]
     {
         audit_message.user_email = auth.name.clone();
+    }
+
+    // Cashify fork: with Google sign-in on, only the root user may sign in with a password.
+    #[cfg(not(feature = "enterprise"))]
+    if get_config().auth.google_sso_enabled() && !db::user::is_root_user(auth.name.trim()) {
+        log::warn!("[google-sso] password sign-in refused for non-root user {}", auth.name);
+        return unauthorized_error(resp);
     }
 
     #[cfg(feature = "enterprise")]

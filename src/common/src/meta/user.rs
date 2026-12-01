@@ -171,7 +171,14 @@ pub fn get_roles() -> Vec<UserRole> {
 
 #[cfg(not(feature = "enterprise"))]
 pub fn get_roles() -> Vec<UserRole> {
-    vec![UserRole::Admin, UserRole::Root, UserRole::ServiceAccount]
+    // Cashify fork: editor and viewer are enforced in OSS by `auth::oss_rbac`.
+    vec![
+        UserRole::Admin,
+        UserRole::Editor,
+        UserRole::Viewer,
+        UserRole::Root,
+        UserRole::ServiceAccount,
+    ]
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -865,8 +872,10 @@ mod tests {
         // Non-enterprise mode should have specific roles
         #[cfg(not(feature = "enterprise"))]
         {
-            assert_eq!(roles.len(), 3);
+            assert_eq!(roles.len(), 5);
             assert!(roles.contains(&UserRole::Admin));
+            assert!(roles.contains(&UserRole::Editor));
+            assert!(roles.contains(&UserRole::Viewer));
             assert!(roles.contains(&UserRole::Root));
             assert!(roles.contains(&UserRole::ServiceAccount));
         }

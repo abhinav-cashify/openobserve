@@ -164,6 +164,8 @@ struct ConfigResponse<'a> {
     restricted_routes_on_empty_data: bool,
     sso_enabled: bool,
     native_login_enabled: bool,
+    /// Cashify fork: show "Sign in with Google" on the login page.
+    google_sso_enabled: bool,
     service_account_enabled: bool,
     rbac_enabled: bool,
     super_cluster_enabled: bool,
@@ -324,6 +326,8 @@ struct ConfigBootstrapResponse {
     telemetry_enabled: bool,
     sso_enabled: bool,
     native_login_enabled: bool,
+    /// Cashify fork: show "Sign in with Google" on the login page.
+    google_sso_enabled: bool,
     custom_logo_text: String,
     custom_logo_img: Option<String>,
     custom_logo_dark_img: Option<String>,
@@ -469,6 +473,7 @@ pub async fn zo_config_bootstrap() -> impl IntoResponse {
         telemetry_enabled: cfg.common.telemetry_enabled,
         sso_enabled,
         native_login_enabled,
+        google_sso_enabled: cfg.auth.google_sso_enabled(),
         custom_logo_text,
         custom_logo_img,
         custom_logo_dark_img,
@@ -698,6 +703,7 @@ pub async fn zo_config(
         restricted_routes_on_empty_data: cfg.common.restricted_routes_on_empty_data,
         sso_enabled,
         native_login_enabled,
+        google_sso_enabled: cfg.auth.google_sso_enabled(),
         service_account_enabled,
         rbac_enabled,
         super_cluster_enabled,
@@ -1839,6 +1845,12 @@ pub async fn logout(
                 access_token.strip_prefix("session ").unwrap(),
             )
             .await;
+        }
+        // Cashify fork: end a Google sign-in session too.
+        if let Some(session_id) = access_token
+            .strip_prefix(openobserve_api_common::auth::sso_session::SSO_TOKEN_PREFIX)
+        {
+            openobserve_core::session::remove_session(session_id.trim()).await;
         }
     };
     let max_age_secs = db::password_policy::cookie_max_age_secs().await;

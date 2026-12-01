@@ -20,6 +20,11 @@ const auth = {
     return http().post(`/auth/login`, payload);
   },
 
+  // Cashify fork: who the current Google sign-in session belongs to.
+  google_me: () => {
+    return http().get(`/auth/google/me`);
+  },
+
   get_dex_login: async () => {
     const res = await http().get("/config/dex_login");
     return res.data;

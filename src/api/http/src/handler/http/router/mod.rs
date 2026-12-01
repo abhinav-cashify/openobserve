@@ -1010,7 +1010,11 @@ pub fn basic_routes() -> Router {
     // Auth routes (no authentication required)
     let auth_routes = Router::new()
         .route("/login", post(users::authentication).get(users::get_auth))
-        .route("/presigned-url", get(users::get_presigned_url));
+        .route("/presigned-url", get(users::get_presigned_url))
+        // Google sign-in (Cashify fork); each handler answers 404 when it is not configured.
+        .route("/google/login", get(users::google_sso::login))
+        .route("/google/callback", get(users::google_sso::callback))
+        .route("/google/me", get(users::google_sso::me));
     router = router.nest("/auth", auth_routes);
 
     let node_routes = node_routes()

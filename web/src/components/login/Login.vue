@@ -102,6 +102,19 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           {{ t("login.login") }}
         </h1>
 
+        <!-- Cashify fork: Google sign-in; only people already added by an admin get in. -->
+        <div v-if="showGoogleSSO" class="flex justify-center">
+          <OButton
+            data-test="google-sso-login-btn"
+            variant="primary"
+            size="sm-action"
+            style="width: 25rem"
+            @click="loginWithGoogle"
+          >
+            <span class="text-center">Sign in with Google</span>
+          </OButton>
+        </div>
+
         <div v-if="showSSO" class="flex justify-center">
           <OButton
             data-test="sso-login-btn"
@@ -122,7 +135,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
           </OButton>
         </div>
 
-        <div v-if="showSSO && showInternalLogin" class="py-3 text-center">
+        <div v-if="(showSSO || showGoogleSSO) && showInternalLogin" class="py-3 text-center">
           <OButton
             variant="ghost-primary"
             type="button"
@@ -131,12 +144,15 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
             aria-controls="login-internal-form"
             @click="toggleInternalLogin"
           >
-            {{ t("login.loginAsInternalUser") }}
+            {{ showGoogleSSO ? "Root user login" : t("login.loginAsInternalUser") }}
           </OButton>
         </div>
 
         <div
-          v-if="!showSSO || (showSSO && loginAsInternalUser && showInternalLogin)"
+          v-if="
+            (!showSSO && !showGoogleSSO) ||
+            ((showSSO || showGoogleSSO) && loginAsInternalUser && showInternalLogin)
+          "
           id="login-internal-form"
           class="login-inputs"
         >
@@ -303,11 +319,55 @@ export default defineComponent({
       if (router.currentRoute.value.query.login_as_internal_user === "true") {
         loginAsInternalUser.value = true;
       }
+
+      const query = router.currentRoute.value.query;
+      if (query.sso === "google") {
+        completeGoogleLogin();
+      } else if (typeof query.sso_error === "string") {
+        loginError.value = googleErrors[query.sso_error] || "Google sign-in failed. Try again.";
+        toast({ variant: "error", message: loginError.value });
+      }
     });
 
     const showSSO = computed(() => {
       return store.state.zoConfig.sso_enabled && config.isEnterprise === "true";
     });
+
+    // Cashify fork: Google sign-in (password sign-in is then for the root user only).
+    const showGoogleSSO = computed(() => store.state.zoConfig.google_sso_enabled === true);
+
+    const loginWithGoogle = () => {
+      window.location.href = `${store.state.API_ENDPOINT}/auth/google/login`;
+    };
+
+    const googleErrors: Record<string, string> = {
+      not_added: "Your account has not been added to OpenObserve. Ask an admin to add you.",
+      domain_not_allowed: "Sign in with your company Google account.",
+      email_not_verified: "Google did not confirm this email address.",
+      cancelled: "Google sign-in was cancelled.",
+      invalid_state: "The sign-in link expired. Try again.",
+    };
+
+    const completeGoogleLogin = async () => {
+      submitting.value = true;
+      try {
+        const res = await authService.google_me();
+        const me = res.data;
+        await finishLogin({
+          given_name: me.first_name || me.email,
+          auth_time: Math.floor(Date.now() / 1000),
+          name: me.email,
+          exp: Math.floor((Date.now() + 1000 * 60 * 60 * 12) / 1000),
+          family_name: me.last_name || "",
+          email: me.email,
+          role: me.role,
+        });
+      } catch (e) {
+        submitting.value = false;
+        loginError.value = "Google sign-in failed. Try again.";
+        toast({ variant: "error", message: loginError.value });
+      }
+    };
 
     const showInternalLogin = computed(() => {
       return store.state.zoConfig.native_login_enabled;
@@ -340,6 +400,119 @@ export default defineComponent({
         if (error?.code === "ERR_NETWORK") return;
         console.error("Error during redirection:", error);
       }
+    };
+
+    // Shared by password sign-in and Google sign-in (Cashify fork): store the user and open the app.
+    const finishLogin = async (userInfo: any) => {
+      const encodedUserInfo: any = b64EncodeStandard(JSON.stringify(userInfo));
+      //set user info into localstorage & store
+      useLocalUserInfo(encodedUserInfo);
+      store.dispatch("setUserInfo", userInfo);
+
+      useLocalCurrentUser(JSON.stringify(userInfo));
+      store.dispatch("setCurrentUser", userInfo);
+
+      if (store.state.zoConfig?.rum?.enabled) {
+        // Set user information first
+        openobserveRum.setUser({
+          id: userInfo.email,
+          name: userInfo.given_name + " " + userInfo.family_name,
+          email: userInfo.email,
+        });
+        // Now start session replay recording after user is identified
+        openobserveRum.startSessionReplayRecording({ force: true });
+      }
+
+      //check for redirect URI and redirect user to that page
+      const redirectURI = window.sessionStorage.getItem("redirectURI");
+      window.sessionStorage.removeItem("redirectURI");
+
+      //check organization information stored in localstorage along with email
+      //if email is different, remove organization information from localstorage
+      const localOrg: any = useLocalOrganization();
+      let tempDefaultOrg = {};
+      let localOrgFlag = false;
+      if (
+        Object.keys(localOrg.value).length > 0 &&
+        localOrg.value != null &&
+        localOrg.value.user_email !== userInfo.email
+      ) {
+        localOrg.value = null;
+        useLocalOrganization("");
+      }
+
+      //if organization information is not available in localstorage, get all organizations from backend
+      //and set first organization as selected organization
+      if (localOrg.value) {
+        selectedOrg.value = localOrg.value;
+        useLocalOrganization(selectedOrg.value);
+        store.dispatch("setSelectedOrganization", selectedOrg.value);
+      } else {
+        await organizationsService
+          .os_list(0, 100000, "id", false, "", "default")
+          .then((res: any) => {
+            const labeledOrgs = withDisambiguatedOrgLabels(res.data.data);
+            orgOptions.value = labeledOrgs.map(
+              (data: {
+                id: any;
+                name: any;
+                type: any;
+                identifier: any;
+                UserObj: any;
+                ingest_threshold: any;
+                search_threshold: any;
+                CustomerBillingObj: any;
+                status: any;
+                label: string;
+              }) => {
+                // `label` is the real name here; the disambiguated string is applied only to the dropdown copy returned below.
+                let optiondata: any = {
+                  label: data.name,
+                  id: data.id,
+                  identifier: data.identifier,
+                  user_email: store.state.userInfo.email,
+                  ingest_threshold: data.ingest_threshold,
+                  search_threshold: data.search_threshold,
+                  subscription_type: Object.prototype.hasOwnProperty.call(
+                    data,
+                    "CustomerBillingObj",
+                  )
+                    ? data.CustomerBillingObj.subscription_type
+                    : "",
+                  status: data.status,
+                  note: Object.prototype.hasOwnProperty.call(data, "CustomerBillingObj")
+                    ? data.CustomerBillingObj.note
+                    : "",
+                };
+
+                if (
+                  (Object.keys(selectedOrg.value).length == 0 &&
+                    (data.type == "default" || data.id == "1") &&
+                    store.state.userInfo.email == data.UserObj.email) ||
+                  res.data.data.length == 1
+                ) {
+                  localOrgFlag = true;
+                  selectedOrg.value = localOrg.value ? localOrg.value : optiondata;
+                  useLocalOrganization(selectedOrg.value);
+                  store.dispatch("setSelectedOrganization", selectedOrg.value);
+                }
+
+                if (data.type == "default") {
+                  tempDefaultOrg = optiondata;
+                }
+
+                return { ...optiondata, label: data.label };
+              },
+            );
+
+            if (localOrgFlag == false) {
+              selectedOrg.value = tempDefaultOrg;
+              useLocalOrganization(tempDefaultOrg);
+              store.dispatch("setSelectedOrganization", tempDefaultOrg);
+            }
+          });
+      }
+      redirectUser(redirectURI);
     };
 
     // Called by OForm's @submit with the schema-validated values. Still accepts
@@ -381,115 +554,7 @@ export default defineComponent({
                   email: nameValue,
                   role: res.data.role,
                 };
-                const encodedUserInfo: any = b64EncodeStandard(JSON.stringify(userInfo));
-                //set user info into localstorage & store
-                useLocalUserInfo(encodedUserInfo);
-                store.dispatch("setUserInfo", userInfo);
-
-                useLocalCurrentUser(JSON.stringify(userInfo));
-                store.dispatch("setCurrentUser", userInfo);
-
-                if (store.state.zoConfig?.rum?.enabled) {
-                  // Set user information first
-                  openobserveRum.setUser({
-                    id: userInfo.email,
-                    name: userInfo.given_name + " " + userInfo.family_name,
-                    email: userInfo.email,
-                  });
-                  // Now start session replay recording after user is identified
-                  openobserveRum.startSessionReplayRecording({ force: true });
-                }
-
-                //check for redirect URI and redirect user to that page
-                const redirectURI = window.sessionStorage.getItem("redirectURI");
-                window.sessionStorage.removeItem("redirectURI");
-
-                //check organization information stored in localstorage along with email
-                //if email is different, remove organization information from localstorage
-                const localOrg: any = useLocalOrganization();
-                let tempDefaultOrg = {};
-                let localOrgFlag = false;
-                if (
-                  Object.keys(localOrg.value).length > 0 &&
-                  localOrg.value != null &&
-                  localOrg.value.user_email !== userInfo.email
-                ) {
-                  localOrg.value = null;
-                  useLocalOrganization("");
-                }
-
-                //if organization information is not available in localstorage, get all organizations from backend
-                //and set first organization as selected organization
-                if (localOrg.value) {
-                  selectedOrg.value = localOrg.value;
-                  useLocalOrganization(selectedOrg.value);
-                  store.dispatch("setSelectedOrganization", selectedOrg.value);
-                } else {
-                  await organizationsService
-                    .os_list(0, 100000, "id", false, "", "default")
-                    .then((res: any) => {
-                      const labeledOrgs = withDisambiguatedOrgLabels(res.data.data);
-                      orgOptions.value = labeledOrgs.map(
-                        (data: {
-                          id: any;
-                          name: any;
-                          type: any;
-                          identifier: any;
-                          UserObj: any;
-                          ingest_threshold: any;
-                          search_threshold: any;
-                          CustomerBillingObj: any;
-                          status: any;
-                          label: string;
-                        }) => {
-                          // `label` is the real name here; the disambiguated string is applied only to the dropdown copy returned below.
-                          let optiondata: any = {
-                            label: data.name,
-                            id: data.id,
-                            identifier: data.identifier,
-                            user_email: store.state.userInfo.email,
-                            ingest_threshold: data.ingest_threshold,
-                            search_threshold: data.search_threshold,
-                            subscription_type: Object.prototype.hasOwnProperty.call(
-                              data,
-                              "CustomerBillingObj",
-                            )
-                              ? data.CustomerBillingObj.subscription_type
-                              : "",
-                            status: data.status,
-                            note: Object.prototype.hasOwnProperty.call(data, "CustomerBillingObj")
-                              ? data.CustomerBillingObj.note
-                              : "",
-                          };
-
-                          if (
-                            (Object.keys(selectedOrg.value).length == 0 &&
-                              (data.type == "default" || data.id == "1") &&
-                              store.state.userInfo.email == data.UserObj.email) ||
-                            res.data.data.length == 1
-                          ) {
-                            localOrgFlag = true;
-                            selectedOrg.value = localOrg.value ? localOrg.value : optiondata;
-                            useLocalOrganization(selectedOrg.value);
-                            store.dispatch("setSelectedOrganization", selectedOrg.value);
-                          }
-
-                          if (data.type == "default") {
-                            tempDefaultOrg = optiondata;
-                          }
-
-                          return { ...optiondata, label: data.label };
-                        },
-                      );
-
-                      if (localOrgFlag == false) {
-                        selectedOrg.value = tempDefaultOrg;
-                        useLocalOrganization(tempDefaultOrg);
-                        store.dispatch("setSelectedOrganization", tempDefaultOrg);
-                      }
-                    });
-                }
-                redirectUser(redirectURI);
+                await finishLogin(userInfo);
               } else {
                 //if user is not authorized, show error message and reset form.
                 submitting.value = false;
@@ -540,6 +605,8 @@ export default defineComponent({
       toggleInternalLogin,
       showSSO,
       showInternalLogin,
+      showGoogleSSO,
+      loginWithGoogle,
       loginWithSSo,
       withSignupHint,
       config,

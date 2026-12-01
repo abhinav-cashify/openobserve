@@ -249,6 +249,28 @@ pub async fn validator(
                     });
                 }
 
+                // OSS build: enforce the built-in admin / editor / viewer roles (Cashify fork).
+                #[cfg(not(feature = "enterprise"))]
+                if let Some(role) = &res.user_role
+                    && !super::oss_rbac::is_allowed(
+                        role,
+                        req_data.method.as_str(),
+                        path,
+                        &res.user_email,
+                    )
+                {
+                    log::info!(
+                        "[oss-rbac] denied {} {} for {} (role {})",
+                        req_data.method,
+                        path,
+                        res.user_email,
+                        role
+                    );
+                    return Err(AuthError::RoleRefused(
+                        "Unauthorized Access: your role does not allow this action".to_string(),
+                    ));
+                }
+
                 if auth_info.bypass_check
                     || check_permissions(
                         &res.user_email,
@@ -774,11 +796,18 @@ pub async fn validate_credentials(
             });
         }
     }
-    let password_check: PasswordCheck =
+    // Google sign-in (Cashify fork): the validator already resolved a live session for this
+    // user, so there is no password to compare.
+    let password_check: PasswordCheck = if from_session
+        && user_password == super::sso_session::SSO_VERIFIED_PASSWORD
+    {
+        PasswordCheck::Matched
+    } else {
         enforce_lockout_and_compare_password(&user.email, !user.is_external, || {
             password_matches(user_password, &user.password, &user.salt)
         })
-        .await;
+        .await
+    };
     // A lockout is the one refusal that carries an answer, so it is the one that does not collapse
     // into the shared invalid-credentials response.
     #[cfg(feature = "enterprise")]
@@ -1324,6 +1353,22 @@ async fn oo_validator_internal(
         },
         None => (false, auth_info.auth.clone()),
     };
+
+    // Google sign-in session (Cashify fork): `Sso <session id>` from the auth_tokens cookie.
+    if let Some(session_id) = auth_str.strip_prefix(super::sso_session::SSO_TOKEN_PREFIX) {
+        let Some(email) = super::sso_session::session_email(session_id.trim()).await else {
+            return Err(AuthError::Unauthorized("Unauthorized Access".to_string()));
+        };
+        return validator(
+            req_data,
+            &email,
+            super::sso_session::SSO_VERIFIED_PASSWORD,
+            auth_info,
+            path_prefix,
+            true,
+        )
+        .await;
+    }
 
     if let Some(info) = auth_str.strip_prefix("Basic ").map(str::trim) {
         let decoded = match base64::decode(info) {

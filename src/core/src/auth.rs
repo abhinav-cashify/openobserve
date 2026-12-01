@@ -205,9 +205,15 @@ pub fn get_role(role: &UserOrgRole) -> UserRole {
     UserRole::from_str(&role).unwrap()
 }
 
+/// OSS build (Cashify fork): keep the editor and viewer roles that were asked for; anything else
+/// still becomes admin, as before, so no request can create a root user or service account.
 #[cfg(not(feature = "enterprise"))]
-pub fn get_role(_role: &UserOrgRole) -> UserRole {
-    UserRole::Admin
+pub fn get_role(role: &UserOrgRole) -> UserRole {
+    match role.base_role {
+        UserRole::Editor => UserRole::Editor,
+        UserRole::Viewer => UserRole::Viewer,
+        _ => UserRole::Admin,
+    }
 }
 
 fn deserialize_trimmed<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -516,7 +522,11 @@ where
             let auth_tokens: AuthTokens =
                 json::from_str(std::str::from_utf8(&val).unwrap_or_default()).unwrap_or_default();
             let access_token = auth_tokens.access_token;
-            if access_token.starts_with("Basic") || access_token.starts_with("Bearer") {
+            // "Sso " = Google sign-in session id (Cashify fork), resolved by the validator.
+            if access_token.starts_with("Basic")
+                || access_token.starts_with("Bearer")
+                || access_token.starts_with("Sso ")
+            {
                 access_token
             } else {
                 format!("Bearer {access_token}")
@@ -1230,13 +1240,18 @@ mod tests {
     #[cfg(not(feature = "enterprise"))]
     #[test]
     fn test_get_role_non_enterprise() {
-        let user_role = UserOrgRole {
-            base_role: UserRole::User,
+        let role = |base_role| UserOrgRole {
+            base_role,
             custom_role: None,
         };
 
-        // In non-enterprise mode, should always return Admin
-        assert_eq!(get_role(&user_role), UserRole::Admin);
+        // In non-enterprise mode editor and viewer are kept; everything else becomes Admin
+        assert_eq!(get_role(&role(UserRole::User)), UserRole::Admin);
+        assert_eq!(get_role(&role(UserRole::Root)), UserRole::Admin);
+        assert_eq!(get_role(&role(UserRole::ServiceAccount)), UserRole::Admin);
+        assert_eq!(get_role(&role(UserRole::Admin)), UserRole::Admin);
+        assert_eq!(get_role(&role(UserRole::Editor)), UserRole::Editor);
+        assert_eq!(get_role(&role(UserRole::Viewer)), UserRole::Viewer);
     }
 
     #[cfg(not(feature = "enterprise"))]
