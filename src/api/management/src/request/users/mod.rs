@@ -317,9 +317,10 @@ pub async fn save(
             .unwrap();
     }
 
+    // Cashify fork: keep editor and viewer; anything else is admin, as before.
     #[cfg(not(feature = "enterprise"))]
     {
-        user.role.base_role = UserRole::Admin;
+        user.role.base_role = oss_member_role(&user.role.base_role);
     }
     match users::post_user(&org_id, user, &initiator_id).await {
         Ok(resp) => resp,
@@ -414,12 +415,13 @@ pub async fn update(
             .unwrap();
     }
 
+    // Cashify fork: keep editor and viewer, and leave the role untouched when the request does not
+    // change it (a viewer editing their own name must not be turned into an admin).
     #[cfg(not(feature = "enterprise"))]
-    {
-        user.role = Some(UserRoleRequest {
-            role: UserRole::Admin.to_string(),
-            custom: None,
-        });
+    if let Some(role) = user.role.as_mut() {
+        let requested = role.role.parse::<UserRole>().unwrap_or(UserRole::Admin);
+        role.role = oss_member_role(&requested).to_string();
+        role.custom = None;
     }
     let initiator_id = &user_email.user_id;
     let update_mode = if user_email.user_id.eq(&email_id) {
@@ -1188,6 +1190,16 @@ pub async fn list_roles(Path(_org_id): Path<String>) -> impl IntoResponse {
     axum::Json(roles)
 }
 
+/// Cashify fork: the built-in roles an OSS member may hold (admin, editor, viewer).
+#[cfg(not(feature = "enterprise"))]
+fn oss_member_role(role: &UserRole) -> UserRole {
+    match role {
+        UserRole::Editor => UserRole::Editor,
+        UserRole::Viewer => UserRole::Viewer,
+        _ => UserRole::Admin,
+    }
+}
+
 fn check_role_available(role: &UserRole) -> Option<RolesResponse> {
     if role.eq(&UserRole::Root)
         || role.eq(&UserRole::ServiceAccount)
@@ -1433,6 +1445,20 @@ pub async fn list_invitations(Headers(_user_email): Headers<UserEmail>) -> Respo
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(feature = "enterprise"))]
+    #[test]
+    fn oss_member_role_keeps_editor_and_viewer() {
+        use super::oss_member_role;
+        use config::meta::user::UserRole;
+        assert_eq!(oss_member_role(&UserRole::Editor), UserRole::Editor);
+        assert_eq!(oss_member_role(&UserRole::Viewer), UserRole::Viewer);
+        assert_eq!(oss_member_role(&UserRole::Admin), UserRole::Admin);
+        assert_eq!(oss_member_role(&UserRole::Root), UserRole::Admin);
+        assert_eq!(oss_member_role(&UserRole::User), UserRole::Admin);
+        assert_eq!("viewer".parse::<UserRole>().ok(), Some(UserRole::Viewer));
+        assert_eq!("editor".parse::<UserRole>().ok(), Some(UserRole::Editor));
+    }
+
     use super::*;
 
     #[cfg(feature = "enterprise")]
