@@ -763,6 +763,7 @@ pub async fn authentication(
     #[cfg(not(feature = "enterprise"))]
     if get_config().auth.google_sso_enabled() && !db::user::is_root_user(auth.name.trim()) {
         log::warn!("[google-sso] password sign-in refused for non-root user {}", auth.name);
+        audit_password_login(&auth.name, false, "password sign-in is root only; use Google");
         return unauthorized_error(resp);
     }
 
@@ -777,9 +778,13 @@ pub async fn authentication(
         Ok(v) => {
             if v.is_valid {
                 resp.status = true;
+                #[cfg(not(feature = "enterprise"))]
+                audit_password_login(&auth.name, true, "password");
             } else {
                 #[cfg(feature = "enterprise")]
                 audit_unauthorized_error(audit_message).await;
+                #[cfg(not(feature = "enterprise"))]
+                audit_password_login(&auth.name, false, "wrong email or password");
                 return unauthorized_error(resp);
             }
         }
@@ -791,6 +796,8 @@ pub async fn authentication(
         Err(_e) => {
             #[cfg(feature = "enterprise")]
             audit_unauthorized_error(audit_message).await;
+            #[cfg(not(feature = "enterprise"))]
+            audit_password_login(&auth.name, false, "sign-in error");
             return unauthorized_error(resp);
         }
     };
@@ -1188,6 +1195,23 @@ pub async fn list_roles(Path(_org_id): Path<String>) -> impl IntoResponse {
         .collect::<Vec<RolesResponse>>();
 
     axum::Json(roles)
+}
+
+/// Cashify fork: one line in the OSS audit trail for a password sign-in attempt.
+#[cfg(not(feature = "enterprise"))]
+fn audit_password_login(email: &str, ok: bool, detail: &str) {
+    use openobserve_core::oss_audit::{Event, Record, record};
+    record(
+        if ok { Event::LoginSuccess } else { Event::LoginFailed },
+        Record {
+            user_email: email.trim().to_string(),
+            http_method: "POST".to_string(),
+            http_path: "auth/login".to_string(),
+            http_response_code: if ok { 200 } else { 401 },
+            detail: detail.to_string(),
+            ..Default::default()
+        },
+    );
 }
 
 /// Cashify fork: the built-in roles an OSS member may hold (admin, editor, viewer).

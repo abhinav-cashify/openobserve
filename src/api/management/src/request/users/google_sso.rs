@@ -204,6 +204,22 @@ async fn google_email(code: &str) -> Result<String, &'static str> {
     }
 }
 
+fn audit_google(email: &str, ok: bool, detail: &str) {
+    use openobserve_core::oss_audit::{Event, Record, record};
+    record(
+        if ok { Event::LoginSuccess } else { Event::LoginFailed },
+        Record {
+            user_email: email.to_string(),
+            org_id: get_config().auth.google_sso_org.clone(),
+            http_method: "GET".to_string(),
+            http_path: "auth/google/callback".to_string(),
+            http_response_code: if ok { 302 } else { 403 },
+            detail: detail.to_string(),
+            ..Default::default()
+        },
+    );
+}
+
 /// `GET /auth/google/callback`: finish a Google sign-in.
 pub async fn callback(headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
     let cfg = get_config();
@@ -227,12 +243,14 @@ pub async fn callback(headers: HeaderMap, Query(query): Query<HashMap<String, St
     };
     if !domain_allowed(&email, &cfg.auth.google_sso_allowed_domains) {
         log::warn!("[google-sso] refused {email}: domain not allowed");
+        audit_google(&email, false, "google: email domain not allowed");
         return login_error("domain_not_allowed");
     }
     // Only people an admin has already added may sign in; this never creates a user.
     let org = &cfg.auth.google_sso_org;
     if users::get_user(Some(org), &email).await.is_none() {
         log::warn!("[google-sso] refused {email}: not a member of org {org}");
+        audit_google(&email, false, "google: account not added by an admin");
         return login_error("not_added");
     }
 
@@ -261,6 +279,7 @@ pub async fn callback(headers: HeaderMap, Query(query): Query<HashMap<String, St
         auth_cookie.set_same_site(SameSite::None);
     }
     log::info!("[google-sso] signed in {email}");
+    audit_google(&email, true, "google");
     redirect(
         &web_url("login?sso=google"),
         &[auth_cookie, expired_cookie(STATE_COOKIE)],

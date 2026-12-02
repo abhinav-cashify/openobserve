@@ -836,10 +836,140 @@ pub async fn audit_middleware(request: Request, next: Next) -> Response {
     }
 }
 
+/// Search and query endpoints (POST, but they only read).
+#[cfg(not(feature = "enterprise"))]
+fn oss_audit_is_search(path: &str) -> bool {
+    let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    last.starts_with("_search")
+        || last.starts_with("_values")
+        || last.starts_with("_around")
+        || path.contains("/prometheus/api/v1/")
+}
+
+/// Whether the OSS audit trail records this request (Cashify fork). Ingestion is never recorded;
+/// plain reads and searches follow their settings.
+#[cfg(not(feature = "enterprise"))]
+fn oss_audit_wants(method: &Method, path: &str, include_reads: bool, include_searches: bool) -> bool {
+    if common::meta::ingestion_routes::classify(method, path).is_some() {
+        return false;
+    }
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return include_reads;
+    }
+    if oss_audit_is_search(path) {
+        return include_searches;
+    }
+    true
+}
+
+/// Audit trail for the OSS build (Cashify fork): see `openobserve_core::oss_audit`.
 #[cfg(not(feature = "enterprise"))]
 pub async fn audit_middleware(request: Request, next: Next) -> Response {
+    use openobserve_core::oss_audit;
+
+    let (enabled, include_reads, include_searches, max_body) = {
+        let cfg = config::get_config();
+        (
+            cfg.auth.audit_enabled,
+            cfg.auth.audit_include_reads,
+            cfg.auth.audit_include_searches,
+            cfg.auth.audit_max_body_bytes,
+        )
+    };
+    let method = request.method().clone();
+    let path = {
+        let raw_path = request.uri().path();
+        raw_path.strip_prefix('/').unwrap_or(raw_path).to_string()
+    };
+
+    if !enabled || !oss_audit_wants(&method, &path, include_reads, include_searches) {
+        let mut response = next.run(request).await;
+        response.headers_mut().remove(ERROR_HEADER);
+        return response;
+    }
+
+    fn header_str(headers: &axum::http::HeaderMap, name: &str) -> String {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    }
+    // Everything borrowed from the request is copied out here, before any await.
+    let (user_email, client_ip, content_type, content_length, query) = {
+        let headers = request.headers();
+        (
+            header_str(headers, "user_id"),
+            header_str(headers, "x-forwarded-for")
+                .split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            header_str(headers, "content-type"),
+            header_str(headers, "content-length").parse::<usize>().ok(),
+            request.uri().query().unwrap_or("").to_string(),
+        )
+    };
+    let org_id = {
+        let path_columns: Vec<&str> = path.split('/').collect();
+        let org = openobserve_core::auth::org_from_path(&path_columns);
+        if org == "organizations" {
+            String::new()
+        } else {
+            org.to_string()
+        }
+    };
+
+    // Only small text bodies are read into memory; uploads pass through untouched.
+    const MAX_BUFFERED_BODY: usize = 1024 * 1024;
+    let textual = content_type.is_empty()
+        || content_type.contains("json")
+        || content_type.starts_with("text/")
+        || content_type.contains("x-www-form-urlencoded");
+    let (request, body) = if textual && content_length.is_some_and(|n| n <= MAX_BUFFERED_BODY) {
+        let (parts, body) = request.into_parts();
+        match axum::body::to_bytes(body, MAX_BUFFERED_BODY).await {
+            Ok(bytes) => {
+                let recorded = oss_audit::redact_body(&bytes, max_body);
+                (
+                    axum::http::Request::from_parts(parts, axum::body::Body::from(bytes)),
+                    recorded,
+                )
+            }
+            Err(_) => {
+                return (StatusCode::BAD_REQUEST, "Failed to read body").into_response();
+            }
+        }
+    } else if content_length.unwrap_or(0) == 0 {
+        (request, String::new())
+    } else {
+        (request, "<not recorded: large or binary body>".to_string())
+    };
+
     let mut response = next.run(request).await;
+    let detail = response
+        .headers()
+        .get(ERROR_HEADER)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     response.headers_mut().remove(ERROR_HEADER);
+
+    oss_audit::record(
+        oss_audit::Event::Api,
+        oss_audit::Record {
+            user_email,
+            org_id,
+            http_method: method.to_string(),
+            http_path: path,
+            http_query_params: query,
+            http_body: body,
+            http_response_code: response.status().as_u16(),
+            client_ip,
+            detail,
+        },
+    );
     response
 }
 
@@ -3042,6 +3172,28 @@ fn es_compat_routes() -> Router {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(feature = "enterprise"))]
+    #[test]
+    fn oss_audit_records_changes_not_ingestion_or_reads() {
+        use axum::http::Method;
+
+        use super::oss_audit_wants as wants;
+        // changes
+        assert!(wants(&Method::POST, "default/users", false, true));
+        assert!(wants(&Method::DELETE, "default/dashboards/1", false, true));
+        assert!(wants(&Method::PUT, "default/streams/app/settings", false, true));
+        // ingestion never
+        assert!(!wants(&Method::POST, "default/app/_json", true, true));
+        assert!(!wants(&Method::POST, "default/_bulk", true, true));
+        assert!(!wants(&Method::POST, "default/v1/traces", true, true));
+        // reads only when asked
+        assert!(!wants(&Method::GET, "default/dashboards", false, true));
+        assert!(wants(&Method::GET, "default/dashboards", true, true));
+        // searches follow their own switch
+        assert!(wants(&Method::POST, "default/_search", false, true));
+        assert!(!wants(&Method::POST, "default/_search_stream", false, false));
+        assert!(!wants(&Method::POST, "default/prometheus/api/v1/query_range", false, false));
+    }
     use axum::{body::Body, http::Request};
     use serde_json::Value;
     use tower::ServiceExt;

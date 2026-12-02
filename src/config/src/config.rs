@@ -1787,6 +1787,27 @@ pub struct Auth {
     pub google_sso_org: String,
     #[env_config(name = "ZO_GOOGLE_SSO_SESSION_HOURS", default = 12)]
     pub google_sso_session_hours: i64,
+    // --- Audit trail for the OSS build (Cashify fork) ---
+    #[env_config(
+        name = "ZO_AUDIT_ENABLED",
+        default = false,
+        help = "Record API changes, searches, sign-ins and role denials in the `audit` stream of the _meta org"
+    )]
+    pub audit_enabled: bool,
+    #[env_config(
+        name = "ZO_AUDIT_INCLUDE_READS",
+        default = false,
+        help = "Also record plain GET requests (high volume)"
+    )]
+    pub audit_include_reads: bool,
+    #[env_config(
+        name = "ZO_AUDIT_INCLUDE_SEARCHES",
+        default = true,
+        help = "Record search and query requests with their query text"
+    )]
+    pub audit_include_searches: bool,
+    #[env_config(name = "ZO_AUDIT_MAX_BODY_BYTES", default = 8192)]
+    pub audit_max_body_bytes: usize,
 }
 
 impl Auth {

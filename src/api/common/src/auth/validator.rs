@@ -266,6 +266,28 @@ pub async fn validator(
                         res.user_email,
                         role
                     );
+                    openobserve_core::oss_audit::record(
+                        openobserve_core::oss_audit::Event::Denied,
+                        openobserve_core::oss_audit::Record {
+                            user_email: res.user_email.clone(),
+                            org_id: org_from_path(&path.split('/').collect::<Vec<&str>>())
+                                .to_string(),
+                            http_method: req_data.method.to_string(),
+                            http_path: path.to_string(),
+                            http_query_params: req_data.uri.query().unwrap_or("").to_string(),
+                            http_response_code: 403,
+                            client_ip: req_data
+                                .headers
+                                .get("x-forwarded-for")
+                                .and_then(|v| v.to_str().ok())
+                                .and_then(|v| v.split(',').next())
+                                .unwrap_or("")
+                                .trim()
+                                .to_string(),
+                            detail: format!("role {role} does not allow this action"),
+                            ..Default::default()
+                        },
+                    );
                     return Err(AuthError::RoleRefused(
                         "Unauthorized Access: your role does not allow this action".to_string(),
                     ));
