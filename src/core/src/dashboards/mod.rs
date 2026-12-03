@@ -1360,14 +1360,28 @@ pub async fn delete_panel_from_dashboard(
 }
 
 /// Filters dashboards, returning only those that the user has permission to get.
+///
+/// OSS build (Cashify fork): a user restricted by access roles only gets the dashboards in the
+/// folders those roles name. See `crate::oss_access`.
 #[cfg(not(feature = "enterprise"))]
 async fn filter_permitted_dashboards(
-    _org_id: &str,
-    _user_id: &str,
+    org_id: &str,
+    user_id: &str,
     dashboards: Vec<(Folder, Dashboard)>,
     _folder_id: Option<String>,
 ) -> Result<Vec<(Folder, Dashboard)>, DashboardError> {
-    Ok(dashboards)
+    use crate::oss_access::{self, FolderAccess};
+
+    let Some(user) = crate::users::get_user(Some(org_id), user_id).await else {
+        return Ok(dashboards);
+    };
+    let Some(scope) = oss_access::scope_for_user(org_id, user_id, &user.role).await else {
+        return Ok(dashboards);
+    };
+    Ok(dashboards
+        .into_iter()
+        .filter(|(folder, _)| scope.folder(&folder.name) != FolderAccess::None)
+        .collect())
 }
 
 /// Filters dashboards, returning only those that the user has permission to get.

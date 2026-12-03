@@ -66,6 +66,7 @@ const routeToIamTab: Record<string, string> = {
   editGroup: "groups",
   roles: "roles",
   editRole: "roles",
+  accessRoles: "accessRoles",
   quota: "quota",
   organizations: "organizations",
   invitations: "invitations",
@@ -150,6 +151,16 @@ const sectionGroups = computed<SectionHubGroup[]>(() => {
     {
       label: t("iam.sectionPermissions"),
       items: [
+        // Cashify fork: access roles of the OSS build (streams, services, dashboard folders).
+        {
+          key: "accessRoles",
+          label: raw("Access roles"),
+          description: raw("Limit users to their own streams, services and dashboards"),
+          icon: "shield",
+          to: { name: "accessRoles", query: orgQuery.value },
+          visible: config.isEnterprise != "true",
+          dataTest: "iam-access-roles-tab",
+        },
         {
           key: "groups",
           label: t("iam.groups"),

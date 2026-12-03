@@ -49,6 +49,8 @@ pub mod gen_ai_health;
 pub mod ingest_rejections;
 pub mod keys;
 pub mod kv;
+#[cfg(not(feature = "enterprise"))]
+pub mod access_roles;
 #[cfg(feature = "enterprise")]
 pub mod license;
 pub mod metrics_usage;

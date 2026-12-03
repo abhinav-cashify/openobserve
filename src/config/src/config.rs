@@ -1808,6 +1808,19 @@ pub struct Auth {
     pub audit_include_searches: bool,
     #[env_config(name = "ZO_AUDIT_MAX_BODY_BYTES", default = 8192)]
     pub audit_max_body_bytes: usize,
+    // Access roles in the OSS build (Cashify fork): see `openobserve_core::oss_access`.
+    #[env_config(
+        name = "ZO_ACCESS_SERVICE_FIELD",
+        default = "service_name",
+        help = "Field that holds the service of a log line, span or metric sample; access roles filter on it"
+    )]
+    pub access_service_field: String,
+    #[env_config(
+        name = "ZO_ACCESS_DEFAULT_DENY",
+        default = false,
+        help = "Editors and viewers without any access role see no data (default: they see everything)"
+    )]
+    pub access_default_deny: bool,
 }
 
 impl Auth {

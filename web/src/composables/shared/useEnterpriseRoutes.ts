@@ -196,6 +196,16 @@ const useEnterpriseRoutes = () => {
             routeGuard(to, from, next);
           },
         },
+        // Access roles (Cashify fork, OSS build): streams, services and dashboard folders
+        // per role. The API is admin-only; the page says so to anyone else.
+        {
+          path: "accessRoles",
+          name: "accessRoles",
+          component: () => import("@/components/iam/AccessRoles.vue"),
+          beforeEnter(to: any, from: any, next: any) {
+            routeGuard(to, from, next);
+          },
+        },
         // Inbound MCP server setup — lives under IAM as a credentialed-access
         // surface, alongside Service Accounts / Ingestion Tokens. Available on
         // every edition: the backend registers `/{org}/mcp` and initialises the

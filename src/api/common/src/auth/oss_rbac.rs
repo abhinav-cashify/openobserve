@@ -84,13 +84,20 @@ const ADMIN_ONLY_AREAS: &[&str] = &[
     "password_complexity",
     "license",
     "_license",
+    "access_roles",
 ];
+
+/// Key-value entry that holds the access roles (`openobserve_core::oss_access::KV_KEY`); it is
+/// managed through `access_roles` only.
+const ACCESS_KV_KEY: &str = "oss_access_control";
 
 /// Whether `role` may make this request. `path` is the routed path without the leading slash
 /// and without the `/api` prefix, e.g. `default/_search` or `v2/default/alerts`.
 pub fn is_allowed(role: &UserRole, method: &str, path: &str, user_email: &str) -> bool {
     match role {
         UserRole::Root | UserRole::Admin | UserRole::ServiceAccount | UserRole::SreAgent => true,
+        // not even to read: the roles say who may see what
+        _ if is_access_store(path) => false,
         UserRole::Editor => {
             is_read(method, path)
                 || is_own_profile_update(method, path, user_email)
@@ -141,6 +148,15 @@ fn area(path: &str) -> Option<&str> {
         [first, ..] if ADMIN_ONLY_AREAS.contains(first) => Some(first),
         [_org, area, ..] => Some(area),
         _ => None,
+    }
+}
+
+/// `{org}/kv/oss_access_control` and `{org}/access_roles...`.
+fn is_access_store(path: &str) -> bool {
+    match segments(path).as_slice() {
+        [_org, "kv", key] => key.eq_ignore_ascii_case(ACCESS_KV_KEY),
+        [_org, "access_roles", ..] => true,
+        _ => false,
     }
 }
 
@@ -236,6 +252,22 @@ mod tests {
         assert!(!allowed(e(), "POST", "v2/default/roles"));
         // reading the user list is fine
         assert!(allowed(e(), "GET", "default/users"));
+    }
+
+    #[test]
+    fn access_roles_are_for_admins_only() {
+        for role in [UserRole::Viewer, UserRole::Editor, UserRole::User] {
+            for method in ["GET", "PUT", "POST", "DELETE"] {
+                assert!(!allowed(role.clone(), method, "default/kv/oss_access_control"));
+                assert!(!allowed(role.clone(), method, "default/access_roles"));
+                assert!(!allowed(role.clone(), method, "default/access_roles/users/x@cashify.in"));
+            }
+            // other keys are unchanged
+            assert!(allowed(role.clone(), "GET", "default/kv/something"));
+        }
+        assert!(allowed(UserRole::Editor, "PUT", "default/kv/something"));
+        assert!(allowed(UserRole::Admin, "PUT", "default/access_roles"));
+        assert!(allowed(UserRole::Admin, "GET", "default/kv/oss_access_control"));
     }
 
     #[test]

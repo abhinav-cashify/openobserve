@@ -92,6 +92,8 @@ use crate::{
 };
 
 pub mod decompression;
+#[cfg(not(feature = "enterprise"))]
+mod oss_scope;
 pub mod middlewares;
 #[cfg(all(test, feature = "enterprise"))]
 mod one_ack_oncall_off_tests;
@@ -2467,6 +2469,19 @@ pub fn service_routes() -> Router {
                 delete(billing_group::remove_member),
             );
     }
+
+    // Manage access roles (Cashify fork); admins only, see `auth::oss_rbac`.
+    #[cfg(not(feature = "enterprise"))]
+    let router = router.route(
+        "/{org_id}/access_roles",
+        get(openobserve_api_management::request::access_roles::get)
+            .put(openobserve_api_management::request::access_roles::put),
+    );
+
+    // Access roles (Cashify fork): innermost of the layers below, so it runs after
+    // authentication and its refusals are still seen by the audit trail.
+    #[cfg(not(feature = "enterprise"))]
+    let router = router.layer(middleware::from_fn(oss_scope::scope_middleware));
 
     // Snappy preprocessing sits outside RequestDecompressionLayer, which rejects snappy with 415.
     router

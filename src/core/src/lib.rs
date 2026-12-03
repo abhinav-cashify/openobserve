@@ -57,6 +57,7 @@ pub mod org_cleanup;
 #[cfg(feature = "cloud")]
 pub mod org_usage;
 pub mod organization;
+pub mod oss_access;
 pub mod oss_audit;
 pub mod pipeline;
 pub mod profiles;
