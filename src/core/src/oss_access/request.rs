@@ -264,8 +264,8 @@ impl Ctx<'_> {
         if self.scope.whole_type("enrichment_tables") == StreamAccess::All {
             return Ok(());
         }
-        // The function body may be base64; check both readings.
-        let decoded = base64::decode(source).unwrap_or_default();
+        // The function body may be base64 (the URL-safe form the handlers read); check both.
+        let decoded = base64::decode_url(source).unwrap_or_default();
         if [source, decoded.as_str()]
             .iter()
             .any(|text| text.contains("enrichment_table"))
@@ -278,32 +278,26 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Authorize a query held in a JSON string that may be base64. `encoded`: `Some` when the
-    /// request says which, `None` to work it out. Returns the new value when it changed.
+    /// Authorize a query held in a JSON string. `encoded`: the string is base64 in the URL-safe
+    /// form the handlers decode (`-`, `_` and `.` for `+`, `/` and `=`; the plain form reads
+    /// the same way). Returns the new value when it changed.
     fn sql_value(
         &self,
         value: &str,
-        encoded: Option<bool>,
+        encoded: bool,
         default_type: &str,
     ) -> Result<Option<String>, String> {
-        let (plain, was_encoded) = match encoded {
-            Some(true) => (
-                base64::decode(value).map_err(|_| "the query is not valid base64".to_string())?,
-                true,
-            ),
-            Some(false) => (value.to_string(), false),
-            None => match base64::decode(value) {
-                // SQL always has a space in it and base64 never does
-                Ok(decoded) if !value.trim().contains(' ') => (decoded, true),
-                _ => (value.to_string(), false),
-            },
+        let plain = if encoded {
+            base64::decode_url(value).map_err(|_| "the query is not valid base64".to_string())?
+        } else {
+            value.to_string()
         };
         let authorized = self.sql(&plain, default_type)?;
         if authorized == plain {
             return Ok(None);
         }
-        Ok(Some(if was_encoded {
-            base64::encode(&authorized)
+        Ok(Some(if encoded {
+            base64::encode_url(&authorized)
         } else {
             authorized
         }))
@@ -324,7 +318,7 @@ impl Ctx<'_> {
             .get("sql")
             .and_then(Value::as_str)
             .ok_or("the request has no query")?;
-        let Some(new_sql) = self.sql_value(sql, Some(encoded), default_type)? else {
+        let Some(new_sql) = self.sql_value(sql, encoded, default_type)? else {
             return Ok(None);
         };
         query.insert("sql".to_string(), Value::String(new_sql));
@@ -344,7 +338,7 @@ impl Ctx<'_> {
         let mut changed = false;
         let check = |text: &mut Value, changed: &mut bool| -> Result<(), String> {
             let sql = text.as_str().ok_or("a query is not text")?;
-            if let Some(new_sql) = self.sql_value(sql, Some(encoded), default_type)? {
+            if let Some(new_sql) = self.sql_value(sql, encoded, default_type)? {
                 *text = Value::String(new_sql);
                 *changed = true;
             }
@@ -395,16 +389,17 @@ impl Ctx<'_> {
             ));
         }
         let sql = json.get("sql").and_then(Value::as_str).unwrap_or("");
+        // The handler always reads `sql` as base64 and falls back to the whole stream when it
+        // is empty or does not decode, so anything that does not decode is refused here.
         let new_sql = if sql.trim().is_empty() {
-            // No query given: the handler would read the whole stream.
             match access {
-                StreamAccess::Services(_) => Some(base64::encode(
+                StreamAccess::Services(_) => Some(base64::encode_url(
                     &self.sql(&format!("SELECT * FROM \"{stream}\""), &stream_type)?,
                 )),
                 _ => None,
             }
         } else {
-            self.sql_value(sql, None, &stream_type)?
+            self.sql_value(sql, true, &stream_type)?
         };
         let Some(new_sql) = new_sql else {
             return Ok(None);
@@ -843,7 +838,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                base64::decode(&body_sql(&out)).unwrap(),
+                base64::decode_url(&body_sql(&out)).unwrap(),
                 "SELECT * FROM default WHERE service_name IN ('jarvis-el')"
             );
 
@@ -854,6 +849,67 @@ mod tests {
             assert!(
                 ctx.search_body(&serde_json::to_vec(&body).unwrap(), "logs")
                     .is_err()
+            );
+        });
+    }
+
+    #[test]
+    fn the_url_safe_base64_the_ui_sends_is_read() {
+        with_ctx(|ctx| {
+            // standard base64 of this ends in "=", which the UI sends as "."
+            let sql = "SELECT * FROM \"default\"";
+            let encoded = base64::encode_url(sql);
+            assert!(encoded.ends_with('.'), "{encoded}");
+            let body = serde_json::json!({
+                "encoding": "base64",
+                "query": {"sql": encoded, "start_time": 1, "end_time": 2}
+            });
+            let out = ctx
+                .search_body(&serde_json::to_vec(&body).unwrap(), "traces")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                base64::decode_url(&body_sql(&out)).unwrap(),
+                "SELECT * FROM \"default\" WHERE service_name IN ('jarvis-el')"
+            );
+
+            let values = |sql: &str, stream: &str, stream_type: &str| {
+                serde_json::to_vec(&serde_json::json!({
+                    "fields": ["service_name"], "no_count": false,
+                    "stream_name": stream, "stream_type": stream_type, "sql": sql
+                }))
+                .unwrap()
+            };
+            let out = ctx
+                .values_stream_body(&values(&encoded, "default", "traces"))
+                .unwrap()
+                .unwrap();
+            let json: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(
+                base64::decode_url(json["sql"].as_str().unwrap()).unwrap(),
+                "SELECT * FROM \"default\" WHERE service_name IN ('jarvis-el')"
+            );
+            // no query: the filtered one is supplied, encoded
+            let out = ctx
+                .values_stream_body(&values("", "default", "traces"))
+                .unwrap()
+                .unwrap();
+            let json: Value = serde_json::from_slice(&out).unwrap();
+            assert!(
+                base64::decode_url(json["sql"].as_str().unwrap())
+                    .unwrap()
+                    .contains("service_name IN ('jarvis-el')")
+            );
+            // plain text is not what the handler reads: it would fall back to the whole stream
+            assert!(ctx.values_stream_body(&values(sql, "default", "traces")).is_err());
+            assert!(
+                ctx.values_stream_body(&values(&base64::encode_url("SELECT * FROM secret"), "jarvis_el", "logs"))
+                    .is_err()
+            );
+            assert!(ctx.values_stream_body(&values("", "secret", "logs")).is_err());
+            assert_eq!(
+                ctx.values_stream_body(&values("", "jarvis_el", "logs")).unwrap(),
+                None
             );
         });
     }
