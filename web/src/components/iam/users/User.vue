@@ -30,7 +30,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
         {{ t("user.inviteMembers") }}
       </OButton>
       <OButton
-        v-else-if="config.isCloud !== 'true'"
+        v-else-if="config.isCloud !== 'true' && canAddUsers"
         variant="primary"
         size="sm"
         @click="addRoutePush({})"
@@ -306,7 +306,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
     />
 
     <AddUser
-      :open="showAddUserDialog"
+      :open="showAddUserDialog && (isUpdated || canAddUsers)"
       @update:open="onAddUserOpenChange"
       v-model="selectedUser"
       :isUpdated="isUpdated"
@@ -1529,7 +1529,17 @@ export default defineComponent({
     };
 
     // Cloud adds people by invitation, so its add entry points open the invite dialog.
+    // OSS build (Cashify fork): only an admin or root may add people; the server refuses the rest.
+    // Blocks the known non-admin roles, so a root user missing from the list keeps the button.
+    const canAddUsers = computed(
+      () =>
+        config.isCloud === "true" ||
+        config.isEnterprise === "true" ||
+        !["editor", "viewer", "user"].includes(currentUserRole.value),
+    );
+
     const openAddFlow = () => {
+      if (!canAddUsers.value) return;
       if (config.isCloud === "true" && canInvite.value) openInviteDialog();
       else addRoutePush({});
     };
@@ -1748,6 +1758,7 @@ export default defineComponent({
       showInviteDialog,
       inviteInitialEmail,
       canInvite,
+      canAddUsers,
       openInviteDialog,
       openAddFlow,
       clearFilters,

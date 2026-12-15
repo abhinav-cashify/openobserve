@@ -43,6 +43,8 @@ const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const STATE_COOKIE: &str = "o2_google_sso_state";
 const STATE_TTL_SECS: i64 = 600;
+/// `sessions.session_id` is `varchar(36)`; Postgres refuses a longer id and the sign-in fails.
+const SESSION_ID_LEN: usize = 36;
 
 fn web_url(path_and_query: &str) -> String {
     let cfg = get_config();
@@ -254,7 +256,7 @@ pub async fn callback(headers: HeaderMap, Query(query): Query<HashMap<String, St
         return login_error("not_added");
     }
 
-    let session_id = generate_random_string(48);
+    let session_id = generate_random_string(SESSION_ID_LEN);
     let hours = cfg.auth.google_sso_session_hours.max(1);
     let expires_at = chrono::Utc::now().timestamp_micros() + hours * 3_600_000_000;
     if let Err(e) = db::session::set_with_expiry(
@@ -340,5 +342,10 @@ mod tests {
         assert!(!domain_allowed("@cashify.in", "cashify.in"));
         assert!(!domain_allowed("no-at-sign", "cashify.in"));
         assert!(domain_allowed("a@gmail.com", ""));
+    }
+
+    #[test]
+    fn session_id_fits_the_sessions_table() {
+        assert!(generate_random_string(SESSION_ID_LEN).len() <= 36);
     }
 }

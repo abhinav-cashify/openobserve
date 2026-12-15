@@ -606,6 +606,24 @@ describe("User Component", () => {
       expect(wrapper.vm.isCurrentUserInternal).toBe(true);
     });
 
+    it.each([
+      ["editor", false],
+      ["viewer", false],
+      ["user", false],
+      ["admin", true],
+      ["root", true],
+    ])("in OSS a signed-in %s sees Add user: %s", async (role, visible) => {
+      mockUsersService.orgUsers.mockResolvedValue({
+        data: { data: [{ email: store.state.userInfo.email, role, is_external: false }] },
+      } as any);
+
+      await wrapper.vm.getOrgMembers(true);
+      await flushPromises();
+
+      expect(wrapper.vm.canAddUsers).toBe(visible);
+      expect(wrapper.find('[data-test="add-basic-user"]').exists()).toBe(visible);
+    });
+
     it("should handle getOrgMembers error", async () => {
       mockUsersService.orgUsers.mockRejectedValue(new Error("Fetch error"));
       await expect(wrapper.vm.getOrgMembers(true)).rejects.toBe(false);
