@@ -16,6 +16,7 @@
 import { computed, ref } from "vue";
 import { useStore } from "vuex";
 
+import config from "@/aws-exports";
 import { remediationOrg } from "@/composables/usePasswordReset";
 import passwordPolicy, { type PasswordComplexity } from "@/services/passwordPolicy";
 import { useI18nTyped } from "@/types/i18n";
@@ -34,6 +35,9 @@ export function usePasswordComplexity() {
 
   // Always refetch: the policy can change in Settings within the same session.
   const load = async () => {
+    // The route exists only in the enterprise and cloud builds. In OSS the call is refused, and a
+    // 401 makes the HTTP layer end the session, so opening "Add user" logged people out.
+    if (config.isEnterprise !== "true" && config.isCloud !== "true") return;
     if (inFlight) return inFlight;
 
     loading.value = true;
